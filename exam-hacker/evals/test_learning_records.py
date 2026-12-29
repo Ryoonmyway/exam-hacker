@@ -361,6 +361,66 @@ class Records(unittest.TestCase):
         self.assertFalse((self.root / "progress/progress.md").exists())
         self.assertFalse((self.root / "progress/history/legacy-backup.zip").exists())
 
+    def test_display_math_and_subscripts_do_not_trigger_reference_errors(self):
+        self.current()
+        self.write(
+            "progress/notes/linalg.md",
+            "访问元素 A[i][j] 和 f(x)[0][1] 即可。\n\n$$\nM[0][1] = 3\n$$\n\n[real](absent.md)\n[ref][missing]\n",
+        )
+        errors = check(self.root)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(any("missing linked path absent.md" in e for e in errors))
+        self.assertTrue(any("undefined link reference missing" in e for e in errors))
+
+    def test_capacity_fields_scoped_to_goal_section(self):
+        self.current()
+        self.write(
+            "progress/progress.md",
+            "# Review\n## 目标与约束\n- 剩余分钟: 未知\n## 掌握与优先级\n- 未知\n"
+            "## 当前任务\n- 无\n## 下一步\n- 继续\n## 最近更新\n- 剩余分钟: 10\n- 下一任务分钟: 20\n",
+        )
+        self.assertEqual(check(self.root), [])
+
+    def test_uppercase_url_scheme_and_case_insensitive_attempt_ids(self):
+        self.current()
+        self.write("progress/progress.md", ENTRY + "\n[ref](HTTPS://example.com)\n")
+        self.assertEqual(check(self.root), [])
+        self.write("progress/practice/Q01.md", "### Attempt A01\nfirst\n### Attempt a01\nsecond\n")
+        self.assertTrue(any("duplicate attempt/correction ID" in e for e in check(self.root)))
+
+    def test_historical_strategy_null_course_and_missing_course_id_rejected(self):
+        self.legacy()
+        self.write("progress/strategy-r1.json", json.dumps({"course": None, "action_list": []}))
+        with self.assertRaisesRegex(ValueError, "course mismatch"):
+            migrate(self.root, None, False)
+        (self.root / "progress/strategy-r1.json").unlink()
+        legacy = copy.deepcopy(LEGACY)
+        del legacy["course"]["id"]
+        self.write("progress/strategy.json", json.dumps(legacy))
+        with self.assertRaisesRegex(ValueError, "missing course.id"):
+            migrate(self.root, None, False)
+
+    def test_specialist_bom_frontmatter_and_canonical_dedup(self):
+        import importlib.util
+        script = Path(__file__).resolve().parents[1] / "scripts/list-specialists.py"
+        spec = importlib.util.spec_from_file_location("list_specialists", script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        root_a = self.root / "a"
+        root_b = self.root / "b"
+        for name in ("triage", "compress", "solve", "drill", "replan"):
+            self.write(f"a/exam-hacker-{name}/SKILL.md", f"---\nname: exam-hacker-{name}\n---\n")
+        (root_a / "exam-hacker-triage/SKILL.md").write_bytes(
+            "\ufeff---\nname: exam-hacker-triage\n---\n".encode("utf-8")
+        )
+        dedup = mod.inspect([root_a, root_a / "."])
+        self.assertTrue(dedup["complete"])
+        self.assertEqual(dedup["conflicts"], [])
+        self.write("b/exam-hacker-triage/SKILL.md", "---\nname: exam-hacker-triage\n---\n")
+        conflict = mod.inspect([root_a, root_b])
+        self.assertFalse(conflict["complete"])
+        self.assertEqual(len(conflict["conflicts"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
