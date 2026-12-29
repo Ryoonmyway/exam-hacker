@@ -16,9 +16,10 @@ SECTIONS = (
 )
 LINK_START = re.compile(r"!?\[(?:\\.|[^\]\\\n])*\]\(")
 REFERENCE = re.compile(r"^ {0,3}\[([^\]\n]+)\]:[ \t]*", re.M)
-REFERENCE_USE = re.compile(r"!?\[([^\]\n]+)\]\[([^\]\n]*)\]")
+REFERENCE_USE = re.compile(r"(?<![A-Za-z0-9_\]\)])!?\[([^\]\n]+)\]\[([^\]\n]*)\]")
 ATTEMPT = re.compile(r"^#{2,6}\s+(?:Attempt|Correction|作答|修正)\s+([\w.-]+)", re.M | re.I)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\n]*)$")
+MATH_FENCE = re.compile(r"^ {0,3}\$\$[ \t]*$")
 ESCAPE = re.compile(r"\\([" + re.escape(string.punctuation) + r"])")
 
 
@@ -35,6 +36,7 @@ def without_code(text: str) -> str:
     """
     lines = []
     fence = None
+    in_math = False
     indented = False
     paragraph = False
     list_indent = 0
@@ -46,9 +48,20 @@ def without_code(text: str) -> str:
             if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + r"{" + str(len(fence)) + r",}[ \t]*", content):
                 fence = None
             continue
+        if in_math:
+            lines.append(mask(line))
+            if MATH_FENCE.match(content):
+                in_math = False
+            continue
         opening = FENCE.match(content)
         if opening and (opening[1][0] != "`" or "`" not in opening[2]):
             fence = opening[1]
+            paragraph = False
+            indented = False
+            lines.append(mask(line))
+            continue
+        if MATH_FENCE.match(content):
+            in_math = True
             paragraph = False
             indented = False
             lines.append(mask(line))
@@ -178,6 +191,17 @@ def inline_targets(text: str) -> list[str]:
     return targets
 
 
+def section_body(text: str, names: tuple[str, ...]) -> str:
+    """Return content under the first matching level-2 heading."""
+    wanted = {name.casefold() for name in names}
+    matches = list(re.finditer(r"^##\s+(.+?)\s*$", text, re.M))
+    for index, match in enumerate(matches):
+        if match.group(1).casefold() in wanted:
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+            return text[match.end():end]
+    return ""
+
+
 def numeric_field(text: str, names: tuple[str, ...]) -> float | None:
     pattern = r"^\s*[-*]\s*(?:" + "|".join(map(re.escape, names)) + r")\s*[:：]\s*(-?\d+(?:\.\d+)?)\s*(?:minutes|分钟)?\s*$"
     match = re.search(pattern, text, re.M | re.I)
@@ -198,8 +222,9 @@ def check(root: Path, fallback_root: Path | None = None, removed: set[str] | Non
     for names in SECTIONS:
         if not any(name.casefold() in headings for name in names):
             errors.append("Missing progress section: " + " / ".join(names))
-    remaining = numeric_field(body, ("剩余分钟", "Remaining minutes"))
-    next_minutes = numeric_field(body, ("下一任务分钟", "Next task minutes"))
+    goal_body = section_body(body, SECTIONS[0])
+    remaining = numeric_field(goal_body, ("剩余分钟", "Remaining minutes"))
+    next_minutes = numeric_field(goal_body, ("下一任务分钟", "Next task minutes"))
     if any(value is not None and value < 0 for value in (remaining, next_minutes)):
         errors.append("Capacity and task duration cannot be negative")
     if remaining is not None and next_minutes is not None and next_minutes > remaining:
@@ -208,7 +233,7 @@ def check(root: Path, fallback_root: Path | None = None, removed: set[str] | Non
         text = without_code(path.read_text(encoding="utf-8-sig"))
         relative = path.relative_to(root)
         if "history" not in path.relative_to(progress).parts:
-            ids = ATTEMPT.findall(text)
+            ids = [match.casefold() for match in ATTEMPT.findall(text)]
             if len(ids) != len(set(ids)):
                 errors.append(f"{relative}: duplicate attempt/correction ID")
         definitions = {}
@@ -223,7 +248,7 @@ def check(root: Path, fallback_root: Path | None = None, removed: set[str] | Non
         targets = inline_targets(text) + list(definitions.values())
         for raw_target in targets:
             target = ESCAPE.sub(r"\1", raw_target)
-            if target.startswith(("#", "http:", "https:", "mailto:", "data:", "codex:")):
+            if target.lower().startswith(("#", "http:", "https:", "mailto:", "data:", "codex:")):
                 continue
             target = unquote(target.split("#", 1)[0])
             if not target:

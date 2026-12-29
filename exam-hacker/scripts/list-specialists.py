@@ -18,7 +18,7 @@ SPECIALISTS = (
 
 
 def frontmatter_name(skill_file: Path) -> str | None:
-    lines = skill_file.read_text(encoding="utf-8").splitlines()
+    lines = skill_file.read_text(encoding="utf-8-sig").splitlines()
     if not lines or lines[0].strip() != "---":
         return None
     for line in lines[1:]:
@@ -42,10 +42,14 @@ def inspect(roots: list[Path]) -> dict[str, object]:
 
     for name in SPECIALISTS:
         candidates: list[Path] = []
+        seen_resolved: set[Path] = set()
         for root in roots:
             candidate = root / name
             if (candidate / "SKILL.md").is_file():
-                candidates.append(candidate)
+                resolved = candidate.resolve()
+                if resolved not in seen_resolved:
+                    seen_resolved.add(resolved)
+                    candidates.append(candidate)
 
         if not candidates:
             missing.append(name)

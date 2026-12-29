@@ -80,11 +80,14 @@ def collect(root: Path, strategy_path: Path):
         raise ValueError("Unsupported legacy strategy: missing action_list")
     inputs = {strategy_path: strategy}
     course_id = strategy["course"].get("id")
+    if not isinstance(course_id, str) or not course_id:
+        raise ValueError("Unsupported legacy strategy: missing course.id")
     for pattern in ("progress/strategy-r*.json", "progress/history/strategy-r*.json"):
         for path in sorted(root.glob(pattern)):
             path = inside(root, path)
             data = load(path, snapshots)
-            if not isinstance(data, dict) or data.get("course", {}).get("id") != course_id:
+            course = data.get("course") if isinstance(data, dict) else None
+            if not isinstance(course, dict) or course.get("id") != course_id:
                 raise ValueError(f"Historical strategy course mismatch: {path}")
             inputs[path] = data
     event_candidates = []
